@@ -1,0 +1,305 @@
+---
+title: "Tugas Besar Komputasi Statistik: Eksplorasi Visual Kesejahteraan Pekerja, Upah Minimum, dan Biaya Hidup di Wilayah Sumbagsel"
+author: "Kelompok 9 - Komstat RB"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float:
+      collapsed: false
+      smooth_scroll: true
+    number_sections: true
+    theme: flatly
+    highlight: tango
+    code_folding: show
+    fig_caption: true
+editor_options: 
+  markdown: 
+    wrap: sentence
+---
+
+# Persiapan Environment dan Kode Wrangling
+
+## Memuat Pustaka (Library)
+
+```{r}
+library(tibble)
+library(dplyr)
+library(ggplot2)
+```
+
+## Membaca dan Memfilter Data Wilayah Sumbagsel
+
+```{r}
+# Fungsi pencarian file adaptif (bekerja baik pada subdirektori data maupun root direktori)
+get_data_path <- function(filename) {
+  if (file.exists(file.path("data", filename))) {
+    return(file.path("data", filename))
+  } else if (file.exists(filename)) {
+    return(filename)
+  } else {
+    stop(paste("File tidak ditemukan:", filename))
+  }
+}
+
+# Membaca keempat file CSV
+df_ump  <- as_tibble(read.csv(get_data_path("minUpah.csv"), stringsAsFactors = FALSE))
+df_upah <- as_tibble(read.csv(get_data_path("rataRataUpah.csv"), stringsAsFactors = FALSE))
+df_gk   <- as_tibble(read.csv(get_data_path("garisKemiskinan.csv"), stringsAsFactors = FALSE))
+df_peng <- as_tibble(read.csv(get_data_path("pengeluaran.csv"), stringsAsFactors = FALSE))
+
+# Mendefinisikan 5 Provinsi di Wilayah Sumbagsel
+prov_sumbagsel <- c(
+  "JAMBI", 
+  "SUMATERA SELATAN", 
+  "BENGKULU", 
+  "LAMPUNG", 
+  "KEP. BANGKA BELITUNG"
+)
+
+# Standardisasi tipe data numerik dan penambahan penanda wilayah
+df_ump <- df_ump %>%
+  mutate(
+    tahun = as.numeric(tahun),
+    ump   = as.numeric(ump),
+    wilayah = ifelse(provinsi %in% prov_sumbagsel, "Sumbagsel", "Luar Sumbagsel")
+  )
+
+df_upah <- df_upah %>%
+  mutate(
+    tahun = as.numeric(tahun),
+    upah  = as.numeric(upah),
+    wilayah = ifelse(provinsi %in% prov_sumbagsel, "Sumbagsel", "Luar Sumbagsel")
+  )
+
+df_gk <- df_gk %>%
+  mutate(
+    tahun = as.numeric(tahun),
+    gk    = as.numeric(gk),
+    wilayah = ifelse(provinsi %in% prov_sumbagsel, "Sumbagsel", "Luar Sumbagsel")
+  )
+
+df_peng <- df_peng %>%
+  mutate(
+    tahun = as.numeric(tahun),
+    peng  = as.numeric(peng),
+    wilayah = ifelse(provinsi %in% prov_sumbagsel, "Sumbagsel", "Luar Sumbagsel")
+  )
+
+# Subset data khusus 5 Provinsi Sumbagsel
+ump_sumbagsel  <- df_ump  %>% filter(provinsi %in% prov_sumbagsel)
+upah_sumbagsel <- df_upah %>% filter(provinsi %in% prov_sumbagsel)
+gk_sumbagsel   <- df_gk   %>% filter(provinsi %in% prov_sumbagsel)
+peng_sumbagsel <- df_peng %>% filter(provinsi %in% prov_sumbagsel)
+```
+
+## Penggabungan Indikator (Data Integration)
+
+```{r}
+# Garis Kemiskinan Total tahunan level Provinsi
+gk_tahunan <- df_gk %>%
+  filter(jenis == "TOTAL", daerah == "PERDESAANPERKOTAAN") %>%
+  group_by(provinsi, tahun) %>%
+  summarize(gk_total = mean(gk, na.rm = TRUE), .groups = "drop")
+
+# Summary Pengeluaran Total tahunan level Provinsi
+peng_tahunan <- df_peng %>%
+  filter(jenis == "TOTAL", daerah == "PERDESAANPERKOTAAN") %>%
+  group_by(provinsi, tahun) %>%
+  summarize(peng_total = mean(peng, na.rm = TRUE), .groups = "drop")
+
+# Penggabungan 4 dataset pada level Provinsi dan Tahun (2015 - 2022)
+df_gabungan <- df_ump %>%
+  inner_join(df_upah %>% dplyr::select(provinsi, tahun, upah), by = c("provinsi", "tahun")) %>%
+  inner_join(gk_tahunan, by = c("provinsi", "tahun")) %>%
+  inner_join(peng_tahunan, by = c("provinsi", "tahun")) %>%
+  filter(!is.na(ump), !is.na(upah), !is.na(gk_total), !is.na(peng_total))
+
+# Dataset gabungan khusus 5 Provinsi Sumbagsel (40 baris observasi lengkap)
+gabungan_sumbagsel <- df_gabungan %>%
+  filter(provinsi %in% prov_sumbagsel) %>%
+  mutate(provinsi = factor(provinsi, levels = prov_sumbagsel))
+
+# Preview dataset gabungan
+knitr::kable(
+  head(gabungan_sumbagsel %>% dplyr::select(provinsi, tahun, ump, upah, gk_total, peng_total), 10),
+  caption = "Tabel 1: Pratinjau Dataset Terintegrasi Indikator Kesejahteraan Pekerja Sumbagsel (2015-2022)",
+  digits = 0
+)
+```
+
+------------------------------------------------------------------------
+
+# Eksplorasi Visualisasi Data dan Hasil Analisis
+
+Pada bab ini, setiap rumusan masalah dijawab secara spesifik melalui visualisasi data tunggal yang otoritatif dan diperkaya dengan pembahasan analitis mendalam.
+
+------------------------------------------------------------------------
+
+## Tren Pertumbuhan UMP Sumbagsel (2002–2022)
+
+```{r}
+ump_sumbagsel %>%
+  filter(!is.na(ump)) %>%
+  group_by(provinsi, tahun) %>%
+  summarize(mean_ump = mean(ump, na.rm = TRUE), .groups = "drop") %>%
+  ggplot(aes(x = tahun, y = mean_ump, color = provinsi, linetype = provinsi)) +
+  geom_line(linewidth = 1.1) +
+  geom_point(size = 2.2) +
+  scale_y_continuous(labels = function(x) format(x, big.mark = ".", scientific = FALSE)) +
+  scale_x_continuous(breaks = seq(2002, 2022, by = 2)) +
+  scale_color_brewer(palette = "Set1") +
+  labs(
+    title = "Tren Historis Kenaikan Upah Minimum Provinsi (UMP) di Sumbagsel (2002 - 2022)",
+    subtitle = "Kepulauan Bangka Belitung Memimpin Pertumbuhan Tertinggi; Lampung dan Bengkulu Relatif Moderat",
+    x = "Tahun Pengamatan",
+    y = "Besaran UMP (Rupiah)",
+    color = "Provinsi",
+    linetype = "Provinsi"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(color = "#1B365D", size = 14, face = "bold"),
+    plot.subtitle = element_text(size = 10, color = "#555555"),
+    axis.title = element_text(face = "bold", size = 11),
+    legend.position = "bottom"
+  )
+```
+
+### Analisis Kuantitatif dan Pembahasan
+
+- Pelebaran Jarak Antarprovinsi: Selisih UMP antarprovinsi relatif sempit pada 2002–2012 (Rp 300 ribu–Rp 1,2 juta), mulai terpisah sekitar 2013, dan makin melebar setelah 2015 seiring formula pengupahan PP No. 78/2015.
+
+- Dominasi Kep.
+  Bangka Belitung: UMP Babel tertinggi pada 2022 (Rp 3.264.884 dari Rp 360.000 pada 2002, naik lebih dari 800% meski sempat turun pada 2021), diikuti Sumsel (\~Rp 3,1 juta).
+  Posisi ini diduga dipengaruhi biaya hidup dasar dan sektor timah, lada, serta sawit.
+
+- Posisi Lampung dan Bengkulu: Keduanya terbawah pada 2022 (Lampung Rp 2.440.486; Bengkulu Rp 2.238.094), sedangkan Jambi di tengah (Rp 2.698.941).
+  Kurva Lampung cenderung datar sejak 2020 karena dominasi pertanian dan padat karya yang rawan PHK jika upah naik tajam, sementara Bengkulu turun pada 2022 dari puncak 2021.
+
+------------------------------------------------------------------------
+
+## Disparitas Spasial Garis Kemiskinan Kota vs Desa
+
+```{r}
+gk_sumbagsel %>%
+  filter(jenis == "TOTAL", daerah %in% c("PERKOTAAN", "PERDESAAN"), !is.na(gk)) %>%
+  ggplot(aes(x = provinsi, y = gk, fill = factor(daerah))) +
+  geom_boxplot(notch = TRUE, alpha = 0.85, outlier.shape = 21, outlier.fill = "white") +
+  scale_fill_manual(values = c("PERDESAAN" = "#00AFBB", "PERKOTAAN" = "#FC4E07")) +
+  scale_y_continuous(labels = function(x) format(x, big.mark = ".", scientific = FALSE)) +
+  labs(
+    title = "Disparitas Distribusi Garis Kemiskinan Perkotaan vs Perdesaan di Sumbagsel",
+    subtitle = "Celah Tak Bertemu Membuktikan Signifikansi Perbedaan Nilai Tengah Secara Visual",
+    x = "Provinsi Sumbagsel",
+    y = "Garis Kemiskinan (Rp/Kapita/Bulan)",
+    fill = "Klasifikasi Daerah"
+  ) +
+  theme_light() +
+  theme(
+    plot.title = element_text(color = "#1B365D", size = 13, face = "bold"),
+    axis.text.x = element_text(angle = 15, hjust = 1, face = "bold"),
+    legend.position = "bottom"
+  )
+```
+
+### Analisis Kuantitatif dan Pembahasan
+
+- Kota vs. Desa: Di 4 provinsi (Bengkulu, Jambi, Lampung, Sumsel), median kota lebih tinggi Rp 45 ribu–Rp 95 ribu/kapita/bulan dari desa (terbesar di Jambi) akibat biaya non-makanan kota yang lebih mahal.
+
+- Uji Notch (\~95%): Perbedaan median paling jelas di Jambi (nyaris tak bersinggungan), tipis di Lampung & Sumsel, lebih luas di Bengkulu, dan sangat lebar di Babel (tak tampak nyata secara grafis).
+
+- Antarprovinsi: Babel tertinggi di kota maupun desa (\~Rp 610 ribu–Rp 630 ribu; kota sedikit di bawah desa) karena mahalnya kebutuhan dasar kepulauan.
+  Desa terendah ada di Jambi, Lampung, dan Sumsel (\~Rp 365 ribu–Rp 385 ribu); di Lampung diduga ditopang pangan pokok lokal.
+
+------------------------------------------------------------------------
+
+## Sebaran Fokus Pengeluaran Makanan vs Non-Makanan
+
+```{r}
+peng_sumbagsel %>%
+  filter(tahun == 2022, jenis %in% c("MAKANAN", "NONMAKANAN"), daerah %in% c("PERKOTAAN", "PERDESAAN")) %>%
+  ggplot(aes(x = provinsi, y = peng, fill = jenis)) +
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8), width = 0.75, color = "white") +
+  facet_wrap(~ daerah) +
+  scale_fill_manual(values = c("MAKANAN" = "#E69F00", "NONMAKANAN" = "#56B4E9")) +
+  scale_y_continuous(labels = function(x) format(x, big.mark = ".", scientific = FALSE)) +
+  labs(
+    title = "Struktur Pengeluaran Makanan vs Non-Makanan di Sumbagsel (Tahun 2022)",
+    subtitle = "Validasi Hukum Engel: Masyarakat Kota Mengalokasikan Porsi Pengeluaran Non-Makanan Lebih Tinggi",
+    x = "Provinsi Sumbagsel",
+    y = "Pengeluaran per Kapita Sebulan (Rupiah)",
+    fill = "Fokus Pengeluaran"
+  ) +
+  theme_bw() +
+  theme(
+    plot.title = element_text(color = "#1B365D", size = 13, face = "bold"),
+    axis.text.x = element_text(angle = 20, hjust = 1, face = "bold"),
+    legend.position = "bottom"
+  )
+```
+
+### Analisis Kuantitatif dan Pembahasan
+
+- Perdesaan (56–58% Makanan): Pengeluaran makanan mendominasi di kelima provinsi, menandakan kesejahteraan desa masih fokus pada kebutuhan dasar.
+
+- Perkotaan (49–54% Non-Makanan): Porsi non-makanan melampaui makanan di 4 provinsi (tertinggi di Bengkulu & Jambi \~53–54%), kecuali Babel yang masih sedikit didominasi makanan (non-makanan \~49%).
+
+- Beban Biaya Hidup Modern: Tingginya belanja non-makanan kota mencerminkan tekanan biaya tetap seperti sewa/cicilan rumah, BBM, internet, dan pendidikan.
+
+------------------------------------------------------------------------
+
+## Korelasi Antar Indikator Kesejahteraan Utama
+
+```{r}
+# Definisi fungsi panel diagonal untuk menggambar kurva densitas terarsir
+panel.d <- function(x, ...) {
+  usr <- par("usr")
+  on.exit(par(usr = usr))
+  par(usr = c(usr[1:2], 0, 1.5))
+  d <- density(x, na.rm = TRUE)
+  d$y <- d$y / max(d$y)
+  lines(d, col = "#D55E00", lwd = 2)
+  polygon(d, col = rgb(0.83, 0.37, 0, 0.25), border = NA)
+}
+
+# Definisi fungsi panel bawah untuk menampilkan nilai korelasi Pearson
+panel.cor <- function(x, y, ...) {
+  usr <- par("usr")
+  on.exit(par(usr = usr))
+  par(usr = c(0, 1, 0, 1))
+  r <- cor(x, y, use = "complete.obs")
+  txt <- format(c(r, 0.123456789), digits = 2)[1]
+  text(0.5, 0.5, paste0("r = ", txt), cex = 1.3, font = 2, col = ifelse(abs(r) > 0.7, "#D55E00", "#333333"))
+}
+
+# Menyiapkan matriks 4 variabel ekonomi utama di Sumbagsel
+mat_sumbagsel <- gabungan_sumbagsel %>%
+  dplyr::select(
+    `UMP` = ump, 
+    `Upah/Jam` = upah, 
+    `Garis Kemiskinan` = gk_total, 
+    `Pengeluaran` = peng_total
+  )
+
+warna_prov <- c("#00AFBB", "#E7B800", "#FC4E07", "#2E9FDF", "#66A61E")
+
+# Rendering Matriks pairs()
+pairs(
+  mat_sumbagsel,
+  diag.panel = panel.d,
+  lower.panel = panel.cor,
+  col = warna_prov[gabungan_sumbagsel$provinsi],
+  pch = 19,
+  cex = 1.3,
+  main = "Matriks Interkorelasi Indikator Kesejahteraan Pekerja Sumbagsel (2015-2022)"
+)
+```
+
+### Analisis Kuantitatif dan Pembahasan
+
+- Korelasi Positif Kuat (r = 0,66–0,97): Terkuat antara Garis Kemiskinan dan pengeluaran (r = 0,97) karena sama-sama berbasis nilai konsumsi; upah per jam juga kuat dengan pengeluaran (r = 0,81) dan Garis Kemiskinan (r = 0,79).
+
+- UMP Lebih Longgar (r = 0,66–0,74): Korelasi terendah (termasuk dengan Garis Kemiskinan r = 0,66) karena UMP berbasis kebijakan, sehingga tidak selalu mengikuti laju biaya kebutuhan dasar.
+
+- Diagonal & Leverage Babel: Garis Kemiskinan dan pengeluaran condong ke kanan (positively skewed), UMP & upah/jam lebih simetris; titik Babel (hijau) di kanan atas menjadi leverage penguat korelasi.
